@@ -133,7 +133,18 @@ function consumeTiltRanges(items: ExtractedPdfTextItem[], count: number): { rang
   return { ranges, rest: items.slice(cursor) };
 }
 
-function findCompositeItems(items: ExtractedPdfTextItem[], inheritedHeight: number | null, deferredEirp = false): Composite[] {
+function isMergedHeightCell(azimuthItem: ExtractedPdfTextItem, heightItem: ExtractedPdfTextItem, nextRowY: number | null): boolean {
+  if (onSameLine(azimuthItem, heightItem, MERGED_CELL_Y_TOLERANCE)) return true;
+  if (nextRowY === null || heightItem.pageNumber !== azimuthItem.pageNumber) return false;
+  return heightItem.y < azimuthItem.y && heightItem.y >= nextRowY - SAME_LINE_Y_TOLERANCE;
+}
+
+function findCompositeItems(
+  items: ExtractedPdfTextItem[],
+  inheritedHeight: number | null,
+  deferredEirp: boolean,
+  nextRowY: number | null,
+): Composite[] {
   const hasHeightCell = inheritedHeight === null;
   const hasEirpCell = !deferredEirp;
   const width = 1 + (hasHeightCell ? 1 : 0) + (hasEirpCell ? 1 : 0);
@@ -141,7 +152,7 @@ function findCompositeItems(items: ExtractedPdfTextItem[], inheritedHeight: numb
   for (let index = 0; index + width <= items.length; index++) {
     const first = items[index]!;
     const last = items[index + width - 1]!;
-    if (!onSameLine(first, last, hasEirpCell ? SAME_LINE_Y_TOLERANCE : MERGED_CELL_Y_TOLERANCE)) continue;
+    if (hasEirpCell && !onSameLine(first, last)) continue;
     const azimuth = boundedNumber(first.text, 0, 360);
     if (azimuth === null) continue;
     const eirp = hasEirpCell ? boundedNumber(last.text, 0.1, MAX_EIRP_W, true) : null;
@@ -149,7 +160,7 @@ function findCompositeItems(items: ExtractedPdfTextItem[], inheritedHeight: numb
     let mountedHeight = inheritedHeight;
     if (hasHeightCell) {
       const heightItem = items[index + 1]!;
-      mountedHeight = onSameLine(first, heightItem, MERGED_CELL_Y_TOLERANCE) ? boundedNumber(heightItem.text, 0.1, MAX_HEIGHT_M) : null;
+      mountedHeight = isMergedHeightCell(first, heightItem, nextRowY) ? boundedNumber(heightItem.text, 0.1, MAX_HEIGHT_M) : null;
     }
     if (mountedHeight === null) continue;
     const next = items[index + width];
@@ -284,7 +295,12 @@ function buildRow(
   };
 }
 
-function parseTableRow(rowNumber: number, items: ExtractedPdfTextItem[], previous: SI2PEMAntennaRow | null): SI2PEMAntennaRow | null {
+function parseTableRow(
+  rowNumber: number,
+  items: ExtractedPdfTextItem[],
+  previous: SI2PEMAntennaRow | null,
+  nextRowY: number | null,
+): SI2PEMAntennaRow | null {
   const stages: { inheritedHeight: number | null; deferredEirp: boolean }[] = [
     { inheritedHeight: null, deferredEirp: false },
     { inheritedHeight: null, deferredEirp: true },
@@ -296,7 +312,7 @@ function parseTableRow(rowNumber: number, items: ExtractedPdfTextItem[], previou
 
   for (const { inheritedHeight, deferredEirp } of stages) {
     let candidate: SI2PEMAntennaRow | null = null;
-    for (const composite of findCompositeItems(items, inheritedHeight, deferredEirp)) {
+    for (const composite of findCompositeItems(items, inheritedHeight, deferredEirp, nextRowY)) {
       const row = buildRow(rowNumber, items, composite, previous);
       if (row === null) continue;
       if (candidate !== null) return null;
@@ -340,7 +356,10 @@ function parseTableRows(items: ExtractedPdfTextItem[]): SI2PEMAntennaRow[] {
       const rowNumber = rows.length + 1;
       const nextRowIndex = findRowNumberIndex(items, rowNumber + 1, currentRowIndex + 1, headerIndex, rowNumberX);
       const rowEnd = nextRowIndex < 0 ? headerIndex : nextRowIndex;
-      const row = parseTableRow(rowNumber, items.slice(currentRowIndex + 1, rowEnd), rows.at(-1) ?? null);
+      const currentRowItem = items[currentRowIndex]!;
+      const nextRowItem = nextRowIndex < 0 ? null : items[nextRowIndex]!;
+      const nextRowY = nextRowItem?.pageNumber === currentRowItem.pageNumber ? nextRowItem.y : null;
+      const row = parseTableRow(rowNumber, items.slice(currentRowIndex + 1, rowEnd), rows.at(-1) ?? null, nextRowY);
       if (!row) return [];
       rows.push(row);
       if (nextRowIndex < 0) break;

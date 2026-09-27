@@ -397,6 +397,64 @@ void test("parses per-band EIRP row pairs sharing a merged height cell", () => {
   ]);
 });
 
+void test("parses a merged height cell centred between two tall rows", () => {
+  const items = [
+    item("Tabela 1: Opis anten badanych stacji bazowych", 700),
+    item("1b", 640, 40),
+    item("ST00002", 588),
+    item("ASI4518R10v18", 621),
+    item("Huawei", 609),
+    item("80", 640),
+    item("55,00", 614),
+    item("20000*", 640),
+    item("800", 660),
+    item("900", 648),
+    item("1800", 636),
+    item("2100", 624),
+    ...["2,0 - 12,0", "7,0"].flatMap((text) => [660, 648, 636, 624].map((y) => item(text, y))),
+    item("2b", 588, 40),
+    item("300", 588),
+    item("20000*", 588),
+    item("800", 606),
+    item("900", 594),
+    item("1800", 582),
+    item("2100", 570),
+    ...["2,0 - 12,0", "7,0"].flatMap((text) => [606, 594, 582, 570].map((y) => item(text, y))),
+    item("3", 534, 42),
+    item("ASI4518R10v18", 540),
+    item("Huawei", 528),
+    item("190", 534),
+    item("55,00", 534),
+    item("20000*", 534),
+    item("800", 552),
+    item("900", 540),
+    item("1800", 528),
+    item("2100", 516),
+    ...["2,0 - 12,0", "7,0"].flatMap((text) => [552, 540, 528, 516].map((y) => item(text, y))),
+    ...headerItems(),
+  ];
+
+  const rows = parseSI2PEMAntennaRows(items);
+  assert.deepEqual(
+    rows.map((row) => [row.rowNumber, row.antenna.model, row.antenna.manufacturer, row.antenna.azimuth, row.antenna.mountedHeight, row.totalEirp]),
+    [
+      [1, "ASI4518R10v18", "Huawei", 80, 55, 20000],
+      [2, "ASI4518R10v18", "Huawei", 300, 55, 20000],
+      [3, "ASI4518R10v18", "Huawei", 190, 55, 20000],
+    ],
+  );
+  for (const row of rows)
+    assert.deepEqual(
+      row.bands.map((entry) => [entry.value, entry.eirp]),
+      [
+        [800, null],
+        [900, null],
+        [1800, null],
+        [2100, null],
+      ],
+    );
+});
+
 void test("parses a multi-band row with per-band EIRP cells", () => {
   const items = [
     item("Tabela 1: Opis anten badanych stacji bazowych", 120),
