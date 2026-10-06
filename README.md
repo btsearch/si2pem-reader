@@ -33,7 +33,9 @@ const map = await si2pem.getWmsMap({
 
 ## Reports
 
-Report discovery uses WMS `GetFeatureInfo`, so `bbox` is required in `[west, south, east, north]` order.
+Report discovery uses WFS `GetFeature` on `public:measures_all`. `bbox` is required in `[west, south, east, north]` order.
+
+`findLaboratoryReports()` reads all matching measurement points across pages, then sorts and deduplicates reports by URL. `count` sets the number of measurement points requested per page (default `100`); it does not limit the number of distinct reports returned. `getLatestLaboratoryReport()` uses a default page size of `10` and stops after the first page containing a matching report.
 
 ```ts
 const report = await si2pem.getLatestLaboratoryReport({

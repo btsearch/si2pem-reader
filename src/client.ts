@@ -176,30 +176,44 @@ export class SI2PEMClient {
   }
 
   async findLaboratoryReports(request: FindLaboratoryReportsRequest): Promise<SI2PEMLaboratoryReport[]> {
+    return this.loadLaboratoryReports(request);
+  }
+
+  private async loadLaboratoryReports(request: FindLaboratoryReportsRequest, onlyLatest = false): Promise<SI2PEMLaboratoryReport[]> {
     const stationIdentity = escapeCqlLiteral(request.stationIdentity);
     const [minLng, minLat, maxLng, maxLat] = request.bbox;
-    const features = await this.getFeatures({
-      typeName: SI2PEM_WFS_FEATURE_TYPES.allMeasures,
-      count: request.count ?? 100,
-      sortBy: "year D,date D",
-      cqlFilter: `identity_names='${stationIdentity}' AND url IS NOT NULL AND measure_type='lab' AND BBOX(geom, ${minLng}, ${minLat}, ${maxLng}, ${maxLat}, 'EPSG:4326')`,
-    });
+    const count = request.count ?? 100;
     const reports: SI2PEMLaboratoryReport[] = [];
-    for (const feature of features.features) {
-      const properties = feature.properties;
-      const url = properties.url ?? null;
-      const identityNames = properties.identity_names ?? "";
-      if (!url) continue;
-      if (request.laboratoryName && properties.source !== request.laboratoryName) continue;
-      const report: SI2PEMLaboratoryReportData = {
-        url,
-        publishedAt: si2pemDateToISO(properties.date),
-        laboratoryName: properties.source ?? null,
-        number: properties.number ?? null,
-        identityNames,
-        year: properties.year ?? null,
-      };
-      reports.push(new LaboratoryReport(report, request.stationIdentity, this));
+    let startIndex = 0;
+    let shouldLoadNextPage = true;
+    while (shouldLoadNextPage) {
+      // oxlint-disable-next-line no-await-in-loop
+      const page = await this.getFeatures({
+        typeName: SI2PEM_WFS_FEATURE_TYPES.allMeasures,
+        count,
+        startIndex,
+        sortBy: "year D,date D",
+        cqlFilter: `identity_names='${stationIdentity}' AND url IS NOT NULL AND measure_type='lab' AND BBOX(geom, ${minLng}, ${minLat}, ${maxLng}, ${maxLat}, 'EPSG:4326')`,
+      });
+      for (const { properties } of page.features) {
+        const url = properties.url;
+        if (!url) continue;
+        if (request.laboratoryName && properties.source !== request.laboratoryName) continue;
+        const report: SI2PEMLaboratoryReportData = {
+          url,
+          publishedAt: si2pemDateToISO(properties.date),
+          laboratoryName: properties.source ?? null,
+          number: properties.number ?? null,
+          identityNames: properties.identity_names ?? "",
+          year: properties.year ?? null,
+        };
+        reports.push(new LaboratoryReport(report, request.stationIdentity, this));
+      }
+      const returned = page.features.length;
+      startIndex += returned;
+      const total = page.numberMatched ?? Number(page.totalFeatures);
+      const reachedEnd = Number.isFinite(total) ? startIndex >= total : returned < count;
+      shouldLoadNextPage = returned > 0 && !reachedEnd && (!onlyLatest || reports.length === 0);
     }
 
     const seen = new Set<string>();
@@ -213,7 +227,7 @@ export class SI2PEMClient {
   }
 
   async getLatestLaboratoryReport(request: FindLaboratoryReportsRequest): Promise<SI2PEMLaboratoryReport | null> {
-    return (await this.findLaboratoryReports({ ...request, count: request.count ?? 10 }))[0] ?? null;
+    return (await this.loadLaboratoryReports({ ...request, count: request.count ?? 10 }, true))[0] ?? null;
   }
 
   async downloadReport(url: string): Promise<Uint8Array> {

@@ -153,6 +153,84 @@ void test("deduplicates, sorts, and filters laboratory reports", async () => {
   assert.equal(requests, 1);
 });
 
+void test("finds laboratory reports beyond the first page of measurement points", async () => {
+  const requestedUrls: URL[] = [];
+  const client = new SI2PEMClient({
+    fetch: async (input) => {
+      const url = new URL(String(input));
+      requestedUrls.push(url);
+      const startIndex = Number(url.searchParams.get("startIndex"));
+      return jsonResponse({
+        type: "FeatureCollection",
+        totalFeatures: "201",
+        features:
+          startIndex === 0
+            ? Array.from({ length: 200 }, () => ({ properties: properties({ url: "/media/new.pdf", date: "05.03.2024" }) }))
+            : [{ properties: properties({ url: "/media/old.pdf", date: "01.02.2023" }) }],
+      });
+    },
+  });
+
+  const reports = await client.findLaboratoryReports({
+    stationIdentity: "1862",
+    bbox: [19.003611, 50.225, 19.043611, 50.265],
+    count: 200,
+  });
+
+  assert.deepEqual(
+    reports.map((report) => report.url),
+    ["/media/new.pdf", "/media/old.pdf"],
+  );
+  assert.deepEqual(
+    requestedUrls.map((url) => Number(url.searchParams.get("startIndex"))),
+    [0, 200],
+  );
+  assert.ok(requestedUrls.every((url) => url.searchParams.get("count") === "200"));
+});
+
+void test("continues through short WFS pages when more measurement points are matched", async () => {
+  const startIndices: number[] = [];
+  const client = new SI2PEMClient({
+    fetch: async (input) => {
+      const startIndex = Number(new URL(String(input)).searchParams.get("startIndex"));
+      startIndices.push(startIndex);
+      return jsonResponse({
+        type: "FeatureCollection",
+        numberMatched: 4,
+        features:
+          startIndex === 0
+            ? Array.from({ length: 3 }, () => ({ properties: properties({ url: "/media/new.pdf", date: "05.03.2024" }) }))
+            : [{ properties: properties({ url: "/media/old.pdf", date: "01.02.2023" }) }],
+      });
+    },
+  });
+
+  const reports = await client.findLaboratoryReports({ stationIdentity: "1862", bbox: [19, 50, 20, 51], count: 200 });
+
+  assert.equal(reports.length, 2);
+  assert.deepEqual(startIndices, [0, 3]);
+});
+
+void test("stops paging after finding the latest matching laboratory report", async () => {
+  let requests = 0;
+  const client = new SI2PEMClient({
+    fetch: async () => {
+      requests += 1;
+      assert.equal(requests, 1);
+      return jsonResponse({
+        type: "FeatureCollection",
+        totalFeatures: 472,
+        features: Array.from({ length: 10 }, () => ({ properties: properties({ url: "/media/new.pdf", date: "05.03.2024" }) })),
+      });
+    },
+  });
+
+  const report = await client.getLatestLaboratoryReport({ stationIdentity: "1862", bbox: [19, 50, 20, 51] });
+
+  assert.equal(report?.url, "/media/new.pdf");
+  assert.equal(requests, 1);
+});
+
 void test("uses WFS and forwards bbox when finding the latest laboratory report", async () => {
   let requestedUrl: URL | undefined;
   const client = new SI2PEMClient({
