@@ -33,9 +33,9 @@ const map = await si2pem.getWmsMap({
 
 ## Reports
 
-Report discovery uses WFS `GetFeature` on `public:measures_all`. `bbox` is required in `[west, south, east, north]` order.
+Report discovery uses WFS `GetFeature` on `public:measures_all`, filtered by station identity. `bbox` is required in `[west, south, east, north]` order (EPSG:4326). The client matches it against each measurement point's coordinates, counting points on its edge as inside and skipping points without coordinates.
 
-`findLaboratoryReports()` reads all matching measurement points across pages, then sorts and deduplicates reports by URL. `count` sets the number of measurement points requested per page (default `100`); it does not limit the number of distinct reports returned. `getLatestLaboratoryReport()` uses a default page size of `10` and stops after the first page containing a matching report.
+`findLaboratoryReports()` reads every laboratory measurement point for the station that has a report URL, across pages, and keeps the ones inside `bbox` and, when `laboratoryName` is set, from that laboratory. It then returns one report per URL, newest first. `count` sets the number of measurement points requested per page, including points outside `bbox` (default `100`). It does not limit the number of distinct reports returned. `getLatestLaboratoryReport()` uses a default page size of `10` and stops after the first page containing a matching report. Both methods reject with a `RangeError` when a `bbox` value is not finite, or when west is greater than east or south greater than north.
 
 ```ts
 const report = await si2pem.getLatestLaboratoryReport({

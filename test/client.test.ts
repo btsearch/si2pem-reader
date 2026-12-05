@@ -97,6 +97,8 @@ function properties(overrides: Record<string, unknown>) {
     number: null,
     year: 2023,
     measure_type: "lab",
+    longitude: 19.02,
+    latitude: 50.24,
     ...overrides,
   };
 }
@@ -146,10 +148,7 @@ void test("deduplicates, sorts, and filters laboratory reports", async () => {
   assert.equal(requestedUrl?.searchParams.get("bbox"), null);
   assert.equal(requestedUrl?.searchParams.get("count"), "100");
   assert.equal(requestedUrl?.searchParams.get("sortBy"), "year D,date D");
-  assert.equal(
-    requestedUrl?.searchParams.get("CQL_FILTER"),
-    "identity_names='1862' AND url IS NOT NULL AND measure_type='lab' AND BBOX(geom, 19.003611, 50.225, 19.043611, 50.265, 'EPSG:4326')",
-  );
+  assert.equal(requestedUrl?.searchParams.get("CQL_FILTER"), "identity_names='1862' AND url IS NOT NULL AND measure_type='lab'");
   assert.equal(requests, 1);
 });
 
@@ -213,9 +212,11 @@ void test("continues through short WFS pages when more measurement points are ma
 
 void test("stops paging after finding the latest matching laboratory report", async () => {
   let requests = 0;
+  let requestedUrl: URL | undefined;
   const client = new SI2PEMClient({
-    fetch: async () => {
+    fetch: async (input) => {
       requests += 1;
+      requestedUrl = new URL(String(input));
       assert.equal(requests, 1);
       return jsonResponse({
         type: "FeatureCollection",
@@ -229,25 +230,93 @@ void test("stops paging after finding the latest matching laboratory report", as
 
   assert.equal(report?.url, "/media/new.pdf");
   assert.equal(requests, 1);
+  assert.equal(requestedUrl?.searchParams.get("count"), "10");
 });
 
-void test("uses WFS and forwards bbox when finding the latest laboratory report", async () => {
-  let requestedUrl: URL | undefined;
+void test("filters laboratory reports by bbox on the client", async () => {
   const client = new SI2PEMClient({
-    fetch: async (input) => {
-      requestedUrl = new URL(String(input));
+    fetch: async () =>
+      jsonResponse({
+        type: "FeatureCollection",
+        features: [
+          { properties: properties({ url: "/media/inside.pdf", date: "05.03.2024" }) },
+          { properties: properties({ url: "/media/on-edge.pdf", date: "01.03.2024", longitude: 19.043611, latitude: 50.225 }) },
+          { properties: properties({ url: "/media/elsewhere.pdf", date: "06.03.2024", longitude: 21.0, latitude: 52.2 }) },
+          { properties: properties({ url: "/media/unplaced.pdf", date: "07.03.2024", longitude: null, latitude: null }) },
+        ],
+      }),
+  });
+
+  const reports = await client.findLaboratoryReports({ stationIdentity: "1862", bbox: [19.003611, 50.225, 19.043611, 50.265] });
+
+  assert.deepEqual(
+    reports.map((report) => report.url),
+    ["/media/inside.pdf", "/media/on-edge.pdf"],
+  );
+});
+
+void test("rejects an invalid bbox before requesting SI2PEM", async () => {
+  let requests = 0;
+  const client = new SI2PEMClient({
+    fetch: async () => {
+      requests += 1;
       return jsonResponse({ type: "FeatureCollection", features: [] });
     },
   });
 
-  const report = await client.getLatestLaboratoryReport({
-    stationIdentity: "1862",
-    bbox: [19.003611, 50.225, 19.043611, 50.265],
+  const invalidBbox = { name: "RangeError", message: /^bbox must be four finite numbers/ };
+  await assert.rejects(client.findLaboratoryReports({ stationIdentity: "1862", bbox: [Number.NaN, 50.225, 19.043611, 50.265] }), invalidBbox);
+  await assert.rejects(client.findLaboratoryReports({ stationIdentity: "1862", bbox: [19.043611, 50.225, 19.003611, 50.265] }), invalidBbox);
+  await assert.rejects(client.getLatestLaboratoryReport({ stationIdentity: "1862", bbox: [19.003611, 50.265, 19.043611, 50.225] }), invalidBbox);
+  assert.equal(requests, 0);
+});
+
+void test("keeps paging for the latest report while pages only hold points outside the bbox", async () => {
+  const startIndices: number[] = [];
+  const client = new SI2PEMClient({
+    fetch: async (input) => {
+      const startIndex = Number(new URL(String(input)).searchParams.get("startIndex"));
+      startIndices.push(startIndex);
+      return jsonResponse({
+        type: "FeatureCollection",
+        numberMatched: 20,
+        features: Array.from({ length: 10 }, () => ({
+          properties: properties(
+            startIndex === 0
+              ? { url: "/media/elsewhere.pdf", date: "05.03.2024", longitude: 21.0, latitude: 52.2 }
+              : { url: "/media/inside.pdf", date: "01.02.2023" },
+          ),
+        })),
+      });
+    },
   });
+
+  const report = await client.getLatestLaboratoryReport({ stationIdentity: "1862", bbox: [19.003611, 50.225, 19.043611, 50.265] });
+
+  assert.equal(report?.url, "/media/inside.pdf");
+  assert.deepEqual(startIndices, [0, 10]);
+});
+
+void test("returns no latest report when every point is outside the bbox", async () => {
+  const startIndices: number[] = [];
+  const client = new SI2PEMClient({
+    fetch: async (input) => {
+      const startIndex = Number(new URL(String(input)).searchParams.get("startIndex"));
+      startIndices.push(startIndex);
+      return jsonResponse({
+        type: "FeatureCollection",
+        numberMatched: 20,
+        features: Array.from({ length: 10 }, () => ({
+          properties: properties({ url: "/media/elsewhere.pdf", date: "05.03.2024", longitude: 21.0, latitude: 52.2 }),
+        })),
+      });
+    },
+  });
+
+  const report = await client.getLatestLaboratoryReport({ stationIdentity: "1862", bbox: [19.003611, 50.225, 19.043611, 50.265] });
+
   assert.equal(report, null);
-  assert.equal(requestedUrl?.searchParams.get("request"), "GetFeature");
-  assert.ok(requestedUrl?.searchParams.get("CQL_FILTER")?.includes("BBOX(geom, 19.003611, 50.225, 19.043611, 50.265, 'EPSG:4326')"));
-  assert.equal(requestedUrl?.searchParams.get("count"), "10");
+  assert.deepEqual(startIndices, [0, 10]);
 });
 
 void test("reads antennas directly from a laboratory report", async () => {

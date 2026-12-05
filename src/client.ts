@@ -13,6 +13,7 @@ import type {
   SI2PEMInstallation,
   SI2PEMLaboratoryReport,
   SI2PEMLaboratoryReportData,
+  SI2PEMMeasureProperties,
   SI2PEMPaginatedResponse,
   SI2PEMPlannedMeasurement,
 } from "./types.ts";
@@ -56,6 +57,18 @@ export type FindLaboratoryReportsRequest = {
   count?: number;
   bbox: [number, number, number, number];
 };
+
+function isValidBbox([minLng, minLat, maxLng, maxLat]: FindLaboratoryReportsRequest["bbox"]): boolean {
+  return [minLng, minLat, maxLng, maxLat].every(Number.isFinite) && minLng <= maxLng && minLat <= maxLat;
+}
+
+function isMeasureInBbox(
+  { longitude, latitude }: Pick<SI2PEMMeasureProperties, "longitude" | "latitude">,
+  [minLng, minLat, maxLng, maxLat]: FindLaboratoryReportsRequest["bbox"],
+): boolean {
+  if (typeof longitude !== "number" || typeof latitude !== "number") return false;
+  return longitude >= minLng && longitude <= maxLng && latitude >= minLat && latitude <= maxLat;
+}
 
 function buildRestUrl(endpoint: string, params: Record<string, string | number | undefined>): URL {
   const url = new URL(endpoint);
@@ -180,8 +193,8 @@ export class SI2PEMClient {
   }
 
   private async loadLaboratoryReports(request: FindLaboratoryReportsRequest, onlyLatest = false): Promise<SI2PEMLaboratoryReport[]> {
+    if (!isValidBbox(request.bbox)) throw new RangeError("bbox must be four finite numbers in [west, south, east, north] order");
     const stationIdentity = escapeCqlLiteral(request.stationIdentity);
-    const [minLng, minLat, maxLng, maxLat] = request.bbox;
     const count = request.count ?? 100;
     const reports: SI2PEMLaboratoryReport[] = [];
     let startIndex = 0;
@@ -193,11 +206,13 @@ export class SI2PEMClient {
         count,
         startIndex,
         sortBy: "year D,date D",
-        cqlFilter: `identity_names='${stationIdentity}' AND url IS NOT NULL AND measure_type='lab' AND BBOX(geom, ${minLng}, ${minLat}, ${maxLng}, ${maxLat}, 'EPSG:4326')`,
+        // A BBOX filter on this layer can take SI2PEM's GeoServer longer than the default request timeout, so the bbox is applied client-side.
+        cqlFilter: `identity_names='${stationIdentity}' AND url IS NOT NULL AND measure_type='lab'`,
       });
       for (const { properties } of page.features) {
         const url = properties.url;
         if (!url) continue;
+        if (!isMeasureInBbox(properties, request.bbox)) continue;
         if (request.laboratoryName && properties.source !== request.laboratoryName) continue;
         const report: SI2PEMLaboratoryReportData = {
           url,
